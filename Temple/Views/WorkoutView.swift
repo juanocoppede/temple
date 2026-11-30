@@ -23,9 +23,39 @@ extension Plan {
     }
 }
 
+/// Snapshot of a workout in progress, kept in UserDefaults so it survives iOS closing the app while you rest.
+struct WorkoutProgress: Codable {
+    struct Block: Codable { var isCircuit: Bool; var circuitName: String?; var names: [String]; var rounds: Int }
+    var planName: String
+    var blocks: [Block]
+    var index: Int
+    var reps: Int
+    var done: [Int: Int]
+    var sessionDate: Date?
+    var restStart: Date?
+
+    static let key = "activeWorkout"
+    static func load() -> WorkoutProgress? {
+        guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(WorkoutProgress.self, from: d)
+    }
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+    func save() { if let d = try? JSONEncoder().encode(self) { UserDefaults.standard.set(d, forKey: Self.key) } }
+    var workoutBlocks: [WorkoutBlock] { blocks.map { WorkoutBlock(isCircuit: $0.isCircuit, circuitName: $0.circuitName, names: $0.names, rounds: $0.rounds) } }
+}
+
 struct WorkoutView: View {
     let planName: String
     let blocks: [WorkoutBlock]
+    let resume: WorkoutProgress?
+
+    init(planName: String, blocks: [WorkoutBlock], resume: WorkoutProgress? = nil) {
+        self.planName = planName; self.blocks = blocks; self.resume = resume
+        _index = State(initialValue: resume?.index ?? 0)
+        _reps = State(initialValue: resume?.reps ?? 0)
+        _done = State(initialValue: resume?.done ?? [:])
+        _restStart = State(initialValue: resume?.restStart)
+    }
     @Environment(\.modelContext) private var ctx
     @Environment(\.dismiss) private var dismiss
     @Query private var allExercises: [Exercise]
@@ -57,11 +87,11 @@ struct WorkoutView: View {
         let all = steps
         VStack(spacing: 20) {
             HStack {
-                Button("Close") { dismiss() }.foregroundStyle(Color.textSecondary)
+                Button("Close") { endWorkout() }.foregroundStyle(Color.textSecondary)
                 Spacer()
                 Text(planName).font(.system(size: 17, weight: .semibold))
                 Spacer()
-                Button("Finish") { dismiss() }.fontWeight(.semibold).foregroundStyle(Color.control)
+                Button("Finish") { endWorkout() }.fontWeight(.semibold).foregroundStyle(Color.control)
             }.font(.system(size: 17)).frame(height: 44)
 
             if let start = restStart, index < all.count {
@@ -74,14 +104,24 @@ struct WorkoutView: View {
             } else {
                 Spacer()
                 Text("Workout complete").font(.system(size: 28, weight: .bold))
-                Button("Done") { dismiss() }.buttonStyle(PrimaryButton())
+                Button("Done") { endWorkout() }.buttonStyle(PrimaryButton())
                 Spacer()
             }
         }
         .foregroundStyle(Color.textPrimary)
         .padding(.horizontal, Space.margin).padding(.bottom, 28)
         .background(Color.bg.ignoresSafeArea())
-        .onAppear { if let s = all.first { reps = s.exercise.targetReps } }
+        .onAppear {
+            if let r = resume {
+                if let d = r.sessionDate, session == nil {
+                    session = (try? ctx.fetch(FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.date == d })))?.first
+                }
+            } else if let s = all.first { reps = s.exercise.targetReps }
+            saveProgress()
+        }
+        .onChange(of: index) { _, _ in saveProgress() }
+        .onChange(of: reps) { _, _ in saveProgress() }
+        .onChange(of: restStart) { _, _ in saveProgress() }
     }
 
     @ViewBuilder private func content(step: WorkoutStep, all: [WorkoutStep]) -> some View {
@@ -142,6 +182,16 @@ struct WorkoutView: View {
         }
         .buttonStyle(.plain).padding(6).background(Color.card, in: RoundedRectangle(cornerRadius: Radius.cta))
     }
+
+    private func saveProgress() {
+        guard index < steps.count else { WorkoutProgress.clear(); return }     // finished: nothing to resume
+        WorkoutProgress(planName: planName,
+                        blocks: blocks.map { .init(isCircuit: $0.isCircuit, circuitName: $0.circuitName, names: $0.names, rounds: $0.rounds) },
+                        index: index, reps: reps, done: done, sessionDate: session?.date, restStart: restStart).save()
+    }
+
+    /// Closing, finishing or completing on purpose ends the workout for good; only an unexpected app exit leaves it resumable.
+    private func endWorkout() { WorkoutProgress.clear(); dismiss() }
 
     private func complete(step: WorkoutStep, all: [WorkoutStep]) {
         let s = session ?? { let n = WorkoutSession(planName: planName); ctx.insert(n); session = n; return n }()

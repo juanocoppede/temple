@@ -22,10 +22,14 @@ enum AppTab: String, CaseIterable {
     }
 }
 
+struct ResumeItem: Identifiable { let id = UUID(); let progress: WorkoutProgress }
+
 struct RootView: View {
     @Environment(\.modelContext) private var ctx
     @Environment(\.scenePhase) private var phase
     @State private var tab: AppTab = .home
+    @State private var pending: WorkoutProgress?
+    @State private var resuming: WorkoutProgress?
     @State private var resets: [AppTab: Int] = [:]      // bumping a tab's counter rebuilds it, returning to its root screen
 
     var body: some View {
@@ -40,7 +44,14 @@ struct RootView: View {
             FloatingTabBar(selection: $tab) { resets[$0, default: 0] += 1 }
         }
         .background(Color.bg.ignoresSafeArea())
-        .onAppear { Seed.run(ctx); Backup.runDailyIfNeeded(ctx) }
+        .onAppear { Seed.run(ctx); Backup.runDailyIfNeeded(ctx); if resuming == nil { pending = WorkoutProgress.load() } }
+        .alert("Resume your workout?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+            Button("Resume") { resuming = pending; pending = nil }
+            Button("Discard", role: .destructive) { WorkoutProgress.clear(); pending = nil }
+        } message: { Text("\(pending?.planName ?? "Workout") was still in progress when Temple closed.") }
+        .fullScreenCover(item: Binding(get: { resuming.map { ResumeItem(progress: $0) } }, set: { if $0 == nil { resuming = nil } })) { item in
+            WorkoutView(planName: item.progress.planName, blocks: item.progress.workoutBlocks, resume: item.progress)
+        }
         .onChange(of: phase) { _, p in if p == .active { Backup.runDailyIfNeeded(ctx) } }
     }
 }
