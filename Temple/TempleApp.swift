@@ -22,8 +22,6 @@ enum AppTab: String, CaseIterable {
     }
 }
 
-struct ResumeItem: Identifiable { let id = UUID(); let progress: WorkoutProgress }
-
 struct RootView: View {
     @Environment(\.modelContext) private var ctx
     @Environment(\.scenePhase) private var phase
@@ -49,8 +47,8 @@ struct RootView: View {
             Button("Resume") { resuming = pending; pending = nil }
             Button("Discard", role: .destructive) { WorkoutProgress.clear(); pending = nil }
         } message: { Text("\(pending?.planName ?? "Workout") was still in progress when Temple closed.") }
-        .fullScreenCover(item: Binding(get: { resuming.map { ResumeItem(progress: $0) } }, set: { if $0 == nil { resuming = nil } })) { item in
-            WorkoutView(planName: item.progress.planName, blocks: item.progress.workoutBlocks, resume: item.progress)
+        .fullScreenCover(isPresented: Binding(get: { resuming != nil }, set: { if !$0 { resuming = nil } })) {
+            if let p = resuming { WorkoutView(planName: p.planName, blocks: p.workoutBlocks, resume: p) }
         }
         .onChange(of: phase) { _, p in if p == .active { Backup.runDailyIfNeeded(ctx) } }
     }
